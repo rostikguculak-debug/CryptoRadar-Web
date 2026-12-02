@@ -1,0 +1,80 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#101522">
+  <title>CryptoRadar</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div>
+        <div class="logo">◈ CryptoRadar</div>
+        <p class="subtitle">Твой криптовалютный радар</p>
+      </div>
+      <div class="status"><span></span> LIVE</div>
+    </header>
+
+    <main>
+      <section class="market">
+        <h2>Рынок криптовалют</h2>
+        <p class="muted">Актуальные цены и изменения</p>
+        <div id="coin-list" class="coin-list">
+          <div class="loading">Загружаем данные...</div>
+        </div>
+      </section>
+
+      <section class="panel">
+
+      <section class="panel chart-panel">
+        <h2>📈 График криптовалют</h2>
+        <p class="muted">История изменения цены</p>
+        <div class="chart-price">
+  <strong id="selected-price">Загрузка...</strong>
+  <span id="selected-change">Изменение цены</span>
+</div>
+
+        <div class="coin-tabs">
+          <button class="coin-tab active" data-coin="bitcoin">BTC</button>
+          <button class="coin-tab" data-coin="ethereum">ETH</button>
+          <button class="coin-tab" data-coin="solana">SOL</button>
+        </div>
+
+        <div class="period-tabs">
+          <button class="period-tab active" data-days="1">24ч</button>
+          <button class="period-tab" data-days="7">7д</button>
+          <button class="period-tab" data-days="30">30д</button>
+        </div>
+
+        <div class="chart-container">
+          <canvas id="price-chart"></canvas>
+        </div>
+
+        <div id="chart-status" class="muted">Выбери криптовалюту</div>
+      </section>
+        <h2>📊 Обзор рынка</h2>
+        <p class="muted">Данные обновляются автоматически</p>
+        <div class="market-info">
+          <div>
+            <span class="muted">Активы</span>
+            <strong>BTC · ETH · SOL</strong>
+          </div>
+          <div>
+            <span class="muted">Источник</span>
+            <strong>CoinGecko</strong>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>CryptoRadar · Market dashboard</footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
