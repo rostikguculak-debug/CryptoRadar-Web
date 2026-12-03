@@ -10,9 +10,21 @@ const chartStatus = document.getElementById("chart-status");
 const selectedPrice = document.getElementById("selected-price");
 const selectedChange = document.getElementById("selected-change");
 
+const PRICE_CACHE_TIME = 2 * 60 * 1000;
+const CHART_CACHE_TIME = 10 * 60 * 1000;
+
 let selectedCoin = "bitcoin";
 let selectedDays = 1;
 let priceChart = null;
+
+let priceCache = null;
+let priceRequest = null;
+
+const chartCache = new Map();
+const chartRequests = new Map();
+
+let chartRequestId = 0;
+let chartTimer = null;
 
 function formatPrice(price) {
   return new Intl.NumberFormat("en-US", {
@@ -22,76 +34,203 @@ function formatPrice(price) {
   }).format(price);
 }
 
-// Загрузка текущих цен
-async function loadPrices() {
-  try {
-    const ids = coins.map(coin => coin.id).join(",");
 
-    const response = await fetch(
-      `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true`
+let nextApiRequestAt = 0;
+let apiBlockedUntil = 0;
+let apiQueue = Promise.resolve();
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function fetchJSON(url) {
+  const request = async () => {
+    const delay = Math.max(
+      0,
+      nextApiRequestAt - Date.now(),
+      apiBlockedUntil - Date.now()
     );
 
-    if (!response.ok) {
-      throw new Error(`Ошибка загрузки цен: ${response.status}`);
+    if (delay > 0) {
+      await wait(delay);
     }
 
-    const data = await response.json();
+    if (Date.now() < apiBlockedUntil) {
+      throw new Error(
+        "CoinGecko временно ограничил запросы. Попробуй позже."
+      );
+    }
 
-    coinList.innerHTML = coins.map(coin => {
-      const info = data[coin.id];
+    nextApiRequestAt = Date.now() + 12000;
 
-      if (!info) return "";
+    let response;
 
-      const change = info.usd_24h_change ?? 0;
-      const changeClass = change >= 0 ? "positive" : "negative";
-      const sign = change >= 0 ? "+" : "";
+    try {
+      response = await fetch(url);
+    } catch (error) {
+      apiBlockedUntil = Date.now() + 65000;
 
-      return `
-        <div class="coin">
-          <div>
-            <div class="coin-name">${coin.name}</div>
-            <div class="coin-symbol">${coin.symbol}</div>
-          </div>
-          <div>
-            <div class="coin-price">${formatPrice(info.usd)}</div>
-            <div class="coin-change ${changeClass}">
-              ${sign}${change.toFixed(2)}%
-            </div>
+      throw new Error(
+        "API временно недоступен. Подожди около минуты."
+      );
+    }
+
+    if (response.status === 429) {
+      apiBlockedUntil = Date.now() + 65000;
+
+      throw new Error(
+        "Превышен лимит CoinGecko. Подожди около минуты."
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(`Ошибка сервера: ${response.status}`);
+    }
+
+    return await response.json();
+  };
+
+  const pending = apiQueue.then(request, request);
+
+  apiQueue = pending.catch(() => {});
+
+  return pending;
+}
+
+
+// Отображение текущих цен
+function renderPrices(data) {
+  coinList.innerHTML = coins.map(coin => {
+    const info = data[coin.id];
+
+    if (!info || typeof info.usd !== "number") {
+      return "";
+    }
+
+    const change = info.usd_24h_change ?? 0;
+    const changeClass = change >= 0 ? "positive" : "negative";
+    const sign = change >= 0 ? "+" : "";
+
+    return `
+      <div class="coin">
+        <div>
+          <div class="coin-name">${coin.name}</div>
+          <div class="coin-symbol">${coin.symbol}</div>
+        </div>
+        <div>
+          <div class="coin-price">${formatPrice(info.usd)}</div>
+          <div class="coin-change ${changeClass}">
+            ${sign}${change.toFixed(2)}%
           </div>
         </div>
-      `;
-    }).join("");
+      </div>
+    `;
+  }).join("");
+}
 
-  } catch (error) {
-    coinList.innerHTML =
-      '<div class="error">Не удалось загрузить цены. Попробуй позже.</div>';
-    console.error(error);
+// Загрузка текущих цен с кэшированием
+async function loadPrices() {
+  const now = Date.now();
+
+  if (priceCache && now - priceCache.time < PRICE_CACHE_TIME) {
+    renderPrices(priceCache.data);
+    return;
+  }
+
+  if (priceRequest) {
+    return priceRequest;
+  }
+
+  const ids = coins.map(coin => coin.id).join(",");
+
+  priceRequest = (async () => {
+    try {
+      const data = await fetchJSON(
+        `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true`
+      );
+
+      priceCache = {
+        data,
+        time: Date.now()
+      };
+
+      renderPrices(data);
+
+    } catch (error) {
+      console.error("Ошибка загрузки цен:", error);
+
+      if (!priceCache) {
+        coinList.innerHTML =
+          `<div class="error">${error.message}</div>`;
+      }
+    } finally {
+      priceRequest = null;
+    }
+  })();
+
+  return priceRequest;
+}
+
+// Получение исторических данных с кэшированием
+async function getChartData(coin, days) {
+  const key = `${coin}_${days}`;
+  const now = Date.now();
+
+  const cached = chartCache.get(key);
+
+  if (cached && now - cached.time < CHART_CACHE_TIME) {
+    return cached.data;
+  }
+
+  if (chartRequests.has(key)) {
+    return chartRequests.get(key);
+  }
+
+  const request = (async () => {
+    const data = await fetchJSON(
+      `https://api.coingecko.com/api/v3/coins/${coin}/market_chart?vs_currency=usd&days=${days}`
+    );
+
+    if (!data.prices || data.prices.length === 0) {
+      throw new Error("Исторические данные отсутствуют.");
+    }
+
+    chartCache.set(key, {
+      data,
+      time: Date.now()
+    });
+
+    return data;
+  })();
+
+  chartRequests.set(key, request);
+
+  try {
+    return await request;
+  } finally {
+    chartRequests.delete(key);
   }
 }
 
-// Загрузка исторических цен
-async function loadChart() {
+// Построение графика
+async function loadChart(requestId) {
+  const coin = selectedCoin;
+  const days = selectedDays;
+
   try {
     chartStatus.textContent = "Загружаем график...";
 
-    const response = await fetch(
-      `https://api.coingecko.com/api/v3/coins/${selectedCoin}/market_chart?vs_currency=usd&days=${selectedDays}`
-    );
+    const data = await getChartData(coin, days);
 
-    if (!response.ok) {
-      throw new Error(`Ошибка загрузки графика: ${response.status}`);
-    }
-
-    const data = await response.json();
-
-    if (!data.prices || data.prices.length === 0) {
-      throw new Error("Исторические данные отсутствуют");
+    // Игнорируем устаревшие ответы
+    if (requestId !== chartRequestId) {
+      return;
     }
 
     const labels = data.prices.map(item => {
       const date = new Date(item[0]);
 
-      if (selectedDays === 1) {
+      if (days === 1) {
         return date.toLocaleTimeString("ru-RU", {
           hour: "2-digit",
           minute: "2-digit"
@@ -106,20 +245,25 @@ async function loadChart() {
 
     const values = data.prices.map(item => item[1]);
 
-const firstPrice = values[0];
-const latestPrice = values[values.length - 1];
+    const firstPrice = values[0];
+    const latestPrice = values[values.length - 1];
 
-const periodChange =
-  ((latestPrice - firstPrice) / firstPrice) * 100;
+    if (firstPrice > 0) {
+      const periodChange =
+        ((latestPrice - firstPrice) / firstPrice) * 100;
 
-selectedPrice.textContent = formatPrice(latestPrice);
+      selectedPrice.textContent = formatPrice(latestPrice);
 
-selectedChange.textContent =
-  `${periodChange >= 0 ? "+" : ""}${periodChange.toFixed(2)}% за период`;
+      selectedChange.textContent =
+        `${periodChange >= 0 ? "+" : ""}${periodChange.toFixed(2)}% за период`;
 
-selectedChange.className =
-  periodChange >= 0 ? "positive" : "negative";
+      selectedChange.className =
+        periodChange >= 0 ? "positive" : "negative";
+    }
 
+    if (!window.Chart) {
+      throw new Error("Библиотека графиков не загрузилась.");
+    }
 
     if (priceChart) {
       priceChart.destroy();
@@ -132,7 +276,7 @@ selectedChange.className =
       data: {
         labels,
         datasets: [{
-          label: selectedCoin.toUpperCase(),
+          label: coin.toUpperCase(),
           data: values,
           borderColor: "#62e6a5",
           backgroundColor: "rgba(98, 230, 165, 0.12)",
@@ -180,35 +324,65 @@ selectedChange.className =
     chartStatus.textContent = "График успешно загружен";
 
   } catch (error) {
-    chartStatus.textContent =
-      "Не удалось загрузить график. Попробуй позже.";
+    if (requestId !== chartRequestId) {
+      return;
+    }
+
+    chartStatus.textContent = error.message;
     console.error("Ошибка графика:", error);
   }
+}
+
+// Отложенный запуск графика
+function scheduleChartLoad() {
+  chartRequestId++;
+
+  const currentRequestId = chartRequestId;
+
+  clearTimeout(chartTimer);
+
+  chartStatus.textContent = "Подготавливаем график...";
+
+  chartTimer = setTimeout(() => {
+    loadChart(currentRequestId);
+  }, 400);
 }
 
 // Переключение криптовалют
 document.querySelectorAll(".coin-tab").forEach(button => {
   button.addEventListener("click", () => {
+    const coin = button.dataset.coin;
+
+    if (!coins.some(item => item.id === coin)) {
+      return;
+    }
+
+    selectedCoin = coin;
+
     document.querySelectorAll(".coin-tab").forEach(item => {
-      item.classList.remove("active");
+      item.classList.toggle("active", item === button);
     });
 
-    button.classList.add("active");
-    selectedCoin = button.dataset.coin;
-    loadChart();
+    scheduleChartLoad();
   });
 });
 
 // Переключение периода
 document.querySelectorAll(".period-tab").forEach(button => {
   button.addEventListener("click", () => {
+    const days = Number(button.dataset.days);
+
+    if (![1, 7, 30].includes(days)) {
+      return;
+    }
+
+    selectedDays = days;
+
     document.querySelectorAll(".period-tab").forEach(item => {
-      item.classList.remove("active");
+      item.classList.toggle("active", item === button);
     });
 
-    button.classList.add("active");
-    selectedDays = Number(button.dataset.days);
-    loadChart();
+    scheduleChartLoad();
   });
 });
 
@@ -220,6 +394,7 @@ if (window.Telegram && window.Telegram.WebApp) {
 
 // Запуск приложения
 loadPrices();
-loadChart();
+scheduleChartLoad();
 
+// Обновление цен раз в минуту
 setInterval(loadPrices, 60000);
