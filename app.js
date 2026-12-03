@@ -397,4 +397,91 @@ loadPrices();
 scheduleChartLoad();
 
 // Обновление цен раз в минуту
-setInterval(loadPrices, 60000);
+setInterval(loadPrices, 60000);const alertCoin = document.getElementById("alert-coin");
+const alertPrice = document.getElementById("alert-price");
+const alertDirection = document.getElementById("alert-direction");
+const alertStatus = document.getElementById("alert-form-status");
+
+const coinNames = {
+  bitcoin: "Bitcoin",
+  ethereum: "Ethereum",
+  solana: "Solana"
+};
+
+function sendAlertAction(payload) {
+  const telegramApp =
+    window.Telegram && window.Telegram.WebApp;
+
+  if (
+    !telegramApp ||
+    typeof telegramApp.sendData !== "function"
+  ) {
+    alertStatus.textContent =
+      "Открой CryptoRadar через кнопку в чате бота.";
+    return;
+  }
+
+  try {
+    telegramApp.sendData(JSON.stringify(payload));
+  } catch (error) {
+    console.error("Ошибка отправки:", error);
+    alertStatus.textContent =
+      "Не удалось отправить запрос. Попробуй ещё раз.";
+  }
+}
+
+document
+  .getElementById("create-alert-btn")
+  .addEventListener("click", () => {
+    const coinId = alertCoin.value;
+    const targetPrice = Number(alertPrice.value);
+    const direction = alertDirection.value;
+
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+      alertStatus.textContent =
+        "Введи корректную цену больше нуля.";
+      return;
+    }
+
+    if (!coinNames[coinId]) {
+      alertStatus.textContent =
+        "Выбери поддерживаемую криптовалюту.";
+      return;
+    }
+
+    if (!["up", "down"].includes(direction)) {
+      alertStatus.textContent =
+        "Выбери условие уведомления.";
+      return;
+    }
+
+    sendAlertAction({
+      action: "create_alert",
+      coin_id: coinId,
+      coin_name: coinNames[coinId],
+      target_price: targetPrice,
+      direction: direction
+    });
+  });
+
+document
+  .getElementById("show-alerts-btn")
+  .addEventListener("click", () => {
+    sendAlertAction({
+      action: "list_alerts"
+    });
+  });
+
+document
+  .getElementById("delete-alerts-btn")
+  .addEventListener("click", () => {
+    const confirmed = window.confirm(
+      "Удалить все активные уведомления?"
+    );
+
+    if (!confirmed) return;
+
+    sendAlertAction({
+      action: "delete_alerts"
+    });
+  });
